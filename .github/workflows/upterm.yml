@@ -51,13 +51,18 @@ jobs:
           git clone --quiet https://github.com/awslabs/git-secrets.git "$RUNNER_TEMP/git-secrets-src"
           git -C "$RUNNER_TEMP/git-secrets-src" checkout --quiet 7d6b970cbd3c216353cb22b383b70c150140662e
 
-          bin_dir="$RUNNER_TEMP/git-secrets-bin"
+          # We install git-secrets into $HOME/.local/bin, which is already on PATH for the
+          # runner user. GITHUB_PATH only affects later workflow steps, so a directory added
+          # that way is not visible in the interactive Upterm/SSH session. Installing into an
+          # existing PATH directory makes "git secrets" work there too, which is required
+          # because the commit hooks call "git secrets".
+          bin_dir="$HOME/.local/bin"
           mkdir -p "$bin_dir"
           cp "$RUNNER_TEMP/git-secrets-src/git-secrets" "$bin_dir/git-secrets"
           cp "$RUNNER_TEMP/git-secrets-src/git-secrets.1" "$bin_dir/git-secrets.1"
           chmod +x "$bin_dir/git-secrets"
-          # We add the bin directory to PATH so that later steps can run "git secrets".
-          # This includes hook execution at commit time.
+          # We also add the bin directory to GITHUB_PATH, so later steps do not depend on the
+          # runner PATH layout.
           echo "$bin_dir" >> "$GITHUB_PATH"
 
           # GITHUB_PATH does not take effect in the current step. So we use the full path here.
