@@ -41,6 +41,13 @@ jobs:
           ref: ${{ inputs.branch }}
           token: ${{ secrets.FORK_TOKEN }}
           path: src
+          fetch-depth: 0
+
+      - name: Configure target repository git identity
+        shell: bash
+        run: |
+          git -C src config user.name "github-actions[bot]"
+          git -C src config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Install git-secrets and register commit hooks
         shell: bash
