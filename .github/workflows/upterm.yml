@@ -106,7 +106,7 @@ jobs:
       - name: Seed PowerShell command history
         shell: pwsh
         run: |
-          $commands = (Get-Content -Path ".\sample\zoo-code-settings.json" -Raw | ConvertFrom-Json).allowedCommands
+          $commands = (Get-Content -Path ".\zoo-code-settings.json" -Raw | ConvertFrom-Json).allowedCommands
           $historyPaths = @(
             "$env:APPDATA\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt",
             "$env:APPDATA\Microsoft\PowerShell\PSReadLine\ConsoleHost_history.txt"
