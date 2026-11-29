@@ -103,6 +103,21 @@ jobs:
           icacls $f /inheritance:r /grant 'SYSTEM:F' /grant 'BUILTIN\Administrators:F'
           Restart-Service sshd
 
+      - name: Seed PowerShell command history
+        shell: pwsh
+        run: |
+          $commands = (Get-Content -Path ".\sample\zoo-code-settings.json" -Raw | ConvertFrom-Json).allowedCommands
+          $historyPaths = @(
+            "$env:APPDATA\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt",
+            "$env:APPDATA\Microsoft\PowerShell\PSReadLine\ConsoleHost_history.txt"
+          )
+
+          foreach ($historyPath in $historyPaths) {
+            $historyDirectory = Split-Path -Parent $historyPath
+            New-Item -ItemType Directory -Path $historyDirectory -Force | Out-Null
+            Add-Content -Path $historyPath -Value $commands -Encoding utf8
+          }
+
       # Accepted risks and why we consider them acceptable:
       #   - The upterm connection string is printed in the public job log.
       #     But access is limited by both limit-access-to-actor and sshd public
