@@ -9,7 +9,112 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Setup MSVC dev cmd
+        uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4 # v1.13.1
+
+      - name: Install uv
+        run: |
+          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+      - name: Setup sshd
+        shell: pwsh
+        env:
+          SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
+        run: |
+          Start-Service sshd
+          $f = 'C:\ProgramData\ssh\administrators_authorized_keys'
+          Set-Content -Path $f -Value $env:SSH_PUBKEY -Encoding ascii
+          icacls $f /inheritance:r /grant 'SYSTEM:F' /grant 'BUILTIN\Administrators:F'
+          Restart-Service sshd
+
+
+      - name: Setup Upterm session (SSH debug)
+        shell: C:\msys64\usr\bin\bash.exe -l {0}
+        env:
+          MSYS2_PATH_TYPE: inherit
+          CHERE_INVOKING: "1"
+          MSYSTEM: MINGW64
+          SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
+        run: |
+          set -euo pipefail
+
+          temp_dir=$(cygpath -u "$RUNNER_TEMP")
+          workspace=$(cygpath -u "$GITHUB_WORKSPACE")
+          base_dir="$temp_dir/upterm-debug"
+          mkdir -p "$base_dir/state" "$base_dir/config" "$temp_dir/upterm-rt"
+
+          # Pinned version; checksum catches a corrupted/substituted
+          # download, not a compromised release (same origin).
+          version=v0.41.1
+          release="https://github.com/owenthereal/upterm/releases/download/$version"
+          curl -fsSL -o "$temp_dir/upterm_windows_amd64.tar.gz" "$release/upterm_windows_amd64.tar.gz"
+          curl -fsSL -o "$temp_dir/checksums.txt" "$release/checksums.txt"
+          (cd "$temp_dir" && grep ' upterm_windows_amd64.tar.gz$' checksums.txt | sha256sum -c -)
+          mkdir -p "$temp_dir/upterm-bin"
+          tar -xzf "$temp_dir/upterm_windows_amd64.tar.gz" -C "$temp_dir/upterm-bin"
+          cp "$temp_dir/upterm-bin/upterm.exe" /usr/bin/upterm.exe
+          upterm version
+
+          printf '%s\n' "$SSH_PUBKEY" > "$base_dir/authorized_keys"
+          chmod 600 "$base_dir/authorized_keys"
+          # Never start with an empty allowlist, whatever upterm
+          # would make of it.
+          if ! grep -q '[^[:space:]]' "$base_dir/authorized_keys"; then
+            echo "SSH_PUBKEY secret is empty; refusing to start session." >&2
+            exit 1
+          fi
+
+          # Pin the relay's certificate authority (same pin
+          # action-upterm bundles); no skip-host-key-check.
+          cat > "$base_dir/config/known_hosts" <<'EOF'
+          @cert-authority uptermd.upterm.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICiecex8Dq718eSe1CCLgLvDmI7AagvCtax7brPFWkh4
+          @cert-authority [uptermd.upterm.dev]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICiecex8Dq718eSe1CCLgLvDmI7AagvCtax7brPFWkh4
+          EOF
+          chmod 600 "$base_dir/config/known_hosts"
+
+          # Short dirs: upterm caps its socket path at 103 bytes.
+          export XDG_RUNTIME_DIR="$temp_dir/upterm-rt"
+          export XDG_STATE_HOME="$base_dir/state"
+          export XDG_CONFIG_HOME="$base_dir/config"
+
+          # --accept: no prompt to answer (also allows sftp for
+          # authorized guests, as before). Forwarding loopback-only
+          # (sshd reachable, nothing else). No exec/full-access.
+          # Join timeout ends an unjoined session by itself.
+          session_json=$(upterm host --detach --accept --output json --name debug \
+            --known-hosts "$base_dir/config/known_hosts" \
+            --server ssh://uptermd.upterm.dev:22 \
+            --authorized-keys "$base_dir/authorized_keys" \
+            --allow-forwarding=loopback \
+            --join-timeout 60m \
+            -- bash -l)
+
+          # Print only the connect commands; the rest of the JSON is
+          # runner-local detail. Fall back to full JSON (no
+          # credentials in it) so the session stays reachable.
+          join_command=$(printf '%s' "$session_json" | sed -n 's/.*"joinCommand": *"\([^"]*\)".*/\1/p' | head -n 1)
+          ssh_command=$(printf '%s' "$session_json" | sed -n 's/.*"sshCommand": *"\([^"]*\)".*/\1/p' | head -n 1)
+          if [ -n "$ssh_command" ]; then
+            [ -n "$join_command" ] && echo "Join: $join_command"
+            echo "SSH: $ssh_command"
+          else
+            echo "$session_json"
+          fi
+
+          # Wait for session end or a continue file. Session info
+          # JSON is read, never printed.
+          while :; do
+            if [ -f /c/msys64/continue ] || [ -f "$workspace/continue" ]; then
+              echo "Continue file found, ending session."
+              upterm session stop debug || true
+              break
+            fi
+            info=$(upterm session info debug -o json 2>/dev/null) || break
+            status=$(printf '%s' "$info" | sed -n 's/.*"status": *"\([^"]*\)".*/\1/p' | head -n 1)
+            case "$status" in
+              disconnected|ending|ended) break ;;
+            esac
+            sleep 5
+          done
+          echo "Upterm session ended."
