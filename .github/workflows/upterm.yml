@@ -1,3 +1,19 @@
+# Minimal Windows debug runner: start an upterm session and nothing
+# else. No repository is cloned and no credential for any other
+# repository exists on the runner; whatever is cloned, built, or
+# tested inside the session is the guest's business, and results
+# leave the runner only through the session itself.
+#
+# action-upterm can only authorize GitHub accounts, so upterm is
+# started by hand with --authorized-keys restricting admission to
+# the public keys in the SSH_PUBKEY secret (one per line), granting
+# nothing outside this job. The connect string in the public log is
+# therefore useless without a listed private key; never remove
+# --authorized-keys. sshd below is a second gate with the same keys
+# and gives file transfer through loopback forwarding. Revoking a
+# guest is deleting their line from SSH_PUBKEY; cancelling the run
+# is the kill switch. Trust boundary: repository write access.
+
 name: Debug Windows Runner
 
 on:
@@ -98,6 +114,9 @@ jobs:
           if [ -n "$ssh_command" ]; then
             [ -n "$join_command" ] && echo "Join: $join_command"
             echo "SSH: $ssh_command"
+            # Also emit as an annotation: job logs are unreadable
+            # while the job runs, annotations are not.
+            echo "::notice title=upterm::Join: $join_command%0ASSH: $ssh_command"
           else
             echo "$session_json"
           fi
